@@ -1,0 +1,469 @@
+--[[
+    BTD MACRO SYSTEM v3.0 - ASHED CLONE COMPLET
+    Remote-Based Auto Features | Record/Replay Engine
+    Delta Mobile Optimized | NO MOVEMENT SIMULATION
+]]
+
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local LocalPlayer = Players.LocalPlayer
+
+-- // STORAGE & STATE
+if not getgenv().BTDMacros then getgenv().BTDMacros = {} end
+
+local Engine = {
+    Recording = false,
+    Playing = false,
+    Actions = {},
+    StartTime = 0,
+    Hooks = {},
+    Config = {
+        AutoVote = false,
+        AutoReplay = false,
+        AutoSpeed = false,
+        AutoSkip = false,
+        VoteDifficulty = "Hard",
+        SpeedValue = 1,
+        SelectedMap = "Map1"
+    }
+}
+
+-- // NOTIFICATION SYSTEM
+local function Notify(msg)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {Title = "BTD Macro", Text = msg, Duration = 2})
+    end)
+end
+
+-- // REMOTE HELPERS (USING YOUR LIST)
+local function GetRemote(name)
+    return ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild(name)
+end
+
+local function FireRemote(name, ...)
+    local remote = GetRemote(name)
+    if remote and remote:IsA("RemoteEvent") then
+        pcall(function() remote:FireServer(...) end)
+        return true
+    end
+    return false
+end
+
+local function InvokeRemote(name, ...)
+    local remote = GetRemote(name)
+    if remote and remote:IsA("RemoteFunction") then
+        return pcall(function() return remote:InvokeServer(...) end)
+    end
+    return nil
+end
+
+-- // AUTO-FEATURES ENGINE (USING YOUR REMOTES)
+local function RunAutoFeatures()
+    task.spawn(function()
+        while true do
+            task.wait(2)
+            
+            -- Auto Vote Difficulty
+            if Engine.Config.AutoVote then
+                pcall(function()
+                    FireRemote("VoteDifficulty", Engine.Config.VoteDifficulty)
+                    FireRemote("SetDifficultyVotes", Engine.Config.VoteDifficulty)
+                end)
+            end
+            
+            -- Auto Skip Wave
+            if Engine.Config.AutoSkip then
+                pcall(function()
+                    FireRemote("SkipVote")
+                    FireRemote("SkipVoteSetNumVoted", 99)
+                end)
+            end
+            
+            -- Auto Speed
+            if Engine.Config.AutoSpeed then
+                pcall(function()
+                    FireRemote("SetSpeedUp", Engine.Config.SpeedValue)
+                end)
+            end
+        end
+    end)
+end
+
+-- // RECORD / REPLAY ENGINE
+local function ClearHooks()
+    for _, conn in ipairs(Engine.Hooks) do
+        pcall(function() conn:Disconnect() end)
+    end
+    Engine.Hooks = {}
+end
+
+local function HookAllRemotes()
+    ClearHooks()
+    local hooked = 0
+    
+    local function BindRemote(remote)
+        if remote:IsA("RemoteEvent") then
+            table.insert(Engine.Hooks, remote.OnClientEvent:Connect(function(...)
+                if Engine.Recording then
+                    pcall(function()
+                        table.insert(Engine.Actions, {
+                            Path = remote:GetFullName(),
+                            Type = "Fire",
+                            Args = {...},
+                            Timestamp = tick() - Engine.StartTime
+                        })
+                    end)
+                end
+            end))
+            hooked += 1
+        elseif remote:IsA("RemoteFunction") then
+            local OriginalInvoke = remote.InvokeServer
+            remote.InvokeServer = function(self, ...)
+                if Engine.Recording then
+                    pcall(function()
+                        table.insert(Engine.Actions, {
+                            Path = self:GetFullName(),
+                            Type = "Invoke",
+                            Args = {...},
+                            Timestamp = tick() - Engine.StartTime
+                        })
+                    end)
+                end
+                return OriginalInvoke(self, ...)
+            end
+            hooked += 1
+        end
+    end
+    
+    -- Hook ReplicatedStorage.Remotes
+    if ReplicatedStorage:FindFirstChild("Remotes") then
+        for _, remote in ipairs(ReplicatedStorage.Remotes:GetChildren()) do
+            BindRemote(remote)
+        end
+    end
+    
+    -- Dynamic hook
+    table.insert(Engine.Hooks, game.DescendantAdded:Connect(function(desc)
+        if desc:IsA("RemoteEvent") or desc:IsA("RemoteFunction") then
+            BindRemote(desc)
+        end
+    end))
+    
+    Notify("🔗 " .. hooked .. " remotes actifs")
+end
+
+function Engine.StartRecord()
+    Engine.Actions = {}
+    Engine.StartTime = tick()
+    Engine.Recording = true
+    Engine.Playing = false
+    HookAllRemotes()
+    Notify("🔴 RECORDING STARTED")
+end
+
+function Engine.StopRecord()
+    Engine.Recording = false
+    Notify(" " .. #Engine.Actions .. " ACTIONS CAPTURED")
+end
+
+function Engine.Replay()
+    if #Engine.Actions == 0 then return Notify(" NO ACTIONS") end
+    Engine.Playing = true
+    Engine.Recording = false
+    Notify("▶️ REPLAYING " .. #Engine.Actions .. " ACTIONS")
+    
+    task.spawn(function()
+        local StartTick = tick()
+        for _, action in ipairs(Engine.Actions) do
+            if not Engine.Playing then break end
+            
+            local WaitTime = action.Timestamp - (tick() - StartTick)
+            if WaitTime > 0 then task.wait(WaitTime) end
+            
+            pcall(function()
+                local Remote = game:FindFirstChild(action.Path, true)
+                if Remote then
+                    if action.Type == "Fire" and Remote:IsA("RemoteEvent") then
+                        Remote:FireServer(unpack(action.Args))
+                    elseif action.Type == "Invoke" and Remote:IsA("RemoteFunction") then
+                        Remote:InvokeServer(unpack(action.Args))
+                    end
+                end
+            end)
+        end
+        
+        Engine.Playing = false
+        Notify("✅ REPLAY COMPLETE")
+        
+        if Engine.Config.AutoReplay then
+            task.wait(2)
+            Engine.Replay()
+        end
+    end)
+end
+
+function Engine.StopReplay()
+    Engine.Playing = false
+    Notify("⏹ STOPPED")
+end
+
+-- // TOWER FUNCTIONS (USING YOUR REMOTES)
+function Engine.SpawnTower(towerName, position)
+    FireRemote("SpawnTowerServer", towerName, position)
+end
+
+function Engine.UpgradeTower(tower)
+    FireRemote("UpgradeTowerServer", tower)
+end
+
+function Engine.SellTower(tower)
+    FireRemote("SellTowerServer", tower)
+end
+
+function Engine.SetEquippedTowers(towers)
+    FireRemote("SetEquippedTowers", towers)
+end
+
+-- // SAVE SYSTEM
+function Engine.Save(name)
+    if #Engine.Actions == 0 then return Notify("❌ NOTHING TO SAVE") end
+    getgenv().BTDMacros[name] = {
+        Actions = Engine.Actions,
+        Date = os.date("%c"),
+        Config = Engine.Config
+    }
+    Notify("💾 SAVED: " .. name)
+end
+
+function Engine.Load(name)
+    if not getgenv().BTDMacros[name] then return Notify("❌ NOT FOUND") end
+    local data = getgenv().BTDMacros[name]
+    Engine.Actions = data.Actions
+    if data.Config then Engine.Config = data.Config end
+    Notify("📂 LOADED: " .. name .. " (" .. #Engine.Actions .. ")")
+end
+
+function Engine.Delete(name)
+    getgenv().BTDMacros[name] = nil
+    Notify(" DELETED: " .. name)
+end
+
+function Engine.Export(name)
+    if not getgenv().BTDMacros[name] then return Notify(" NOT FOUND") end
+    local json = HttpService:JSONEncode(getgenv().BTDMacros[name])
+    if setclipboard then
+        setclipboard(json)
+        Notify("📤 COPIED TO CLIPBOARD")
+    else
+        warn("EXPORT:", json)
+        Notify(" CHECK CONSOLE")
+    end
+end
+
+function Engine.Import(name, json)
+    local ok, data = pcall(function() return HttpService:JSONDecode(json) end)
+    if not ok or not data.Actions then return Notify("❌ INVALID JSON") end
+    getgenv().BTDMacros[name] = data
+    Notify("📥 IMPORTED: " .. name .. " (" .. #data.Actions .. ")")
+end
+
+function Engine.GetList()
+    local list = {}
+    for k in pairs(getgenv().BTDMacros) do table.insert(list, k) end
+    return list
+end
+
+-- // ASHED-STYLE UI
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "BTDMacroSystem"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Size = UDim2.new(0, 310, 0, 620)
+MainFrame.Position = UDim2.new(0.5, -155, 0.5, -310)
+MainFrame.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
+local Border = Instance.new("UIStroke", MainFrame)
+Border.Color = Color3.fromRGB(255, 0, 0)
+Border.Thickness = 2
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, 0, 0, 38)
+Title.BackgroundTransparency = 1
+Title.Text = "BTD MACRO SYSTEM v3.0"
+Title.TextColor3 = Color3.fromRGB(255, 0, 0)
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 18
+Title.Parent = MainFrame
+
+local Scroll = Instance.new("ScrollingFrame")
+Scroll.Size = UDim2.new(1, -10, 1, -48)
+Scroll.Position = UDim2.new(0, 5, 0, 42)
+Scroll.BackgroundTransparency = 1
+Scroll.ScrollBarThickness = 3
+Scroll.Parent = MainFrame
+
+local Layout = Instance.new("UIListLayout", Scroll)
+Layout.Padding = UDim.new(0, 5)
+Layout.SortOrder = Enum.SortOrder.LayoutOrder
+Layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    Scroll.CanvasSize = UDim2.new(0, 0, 0, Layout.AbsoluteContentSize.Y + 5)
+end)
+
+-- UI COMPONENTS
+local function AddSection(text)
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.new(1, 0, 0, 24)
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.Font = Enum.Font.GothamBold
+    l.TextSize = 13
+    l.TextColor3 = Color3.fromRGB(255, 0, 0)
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Parent = Scroll
+end
+
+local function AddButton(text, callback)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 34)
+    b.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+    b.Text = text
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 13
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Parent = Scroll
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    b.MouseButton1Click:Connect(callback)
+    return b
+end
+
+local function AddTextBox(placeholder, callback)
+    local t = Instance.new("TextBox")
+    t.Size = UDim2.new(1, 0, 0, 32)
+    t.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+    t.PlaceholderText = placeholder
+    t.Font = Enum.Font.Gotham
+    t.TextSize = 13
+    t.TextColor3 = Color3.new(1, 1, 1)
+    t.ClearTextOnFocus = false
+    t.Parent = Scroll
+    Instance.new("UICorner", t).CornerRadius = UDim.new(0, 6)
+    if callback then
+        t.FocusLost:Connect(function(ep) if ep then callback(t.Text) end end)
+    end
+    return t
+end
+
+local function AddToggle(text, configKey)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(1, 0, 0, 34)
+    container.BackgroundTransparency = 1
+    container.Parent = Scroll
+    
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -65, 1, 0)
+    label.BackgroundTransparency = 1
+    label.Text = text
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 13
+    label.TextColor3 = Color3.fromRGB(220, 220, 220)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = container
+    
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 60, 0, 28)
+    btn.Position = UDim2.new(1, -62, 0, 3)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Parent = container
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+    
+    local isOn = Engine.Config[configKey] or false
+    local function Update()
+        btn.Text = isOn and "ON" or "OFF"
+        btn.BackgroundColor3 = isOn and Color3.fromRGB(0, 200, 80) or Color3.fromRGB(60, 60, 60)
+        Engine.Config[configKey] = isOn
+    end
+    Update()
+    
+    btn.MouseButton1Click:Connect(function()
+        isOn = not isOn
+        Update()
+    end)
+end
+
+-- BUILD INTERFACE
+local StatusLabel = Instance.new("TextLabel")
+StatusLabel.Size = UDim2.new(1, 0, 0, 26)
+StatusLabel.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+StatusLabel.Font = Enum.Font.GothamBold
+StatusLabel.TextSize = 12
+StatusLabel.TextColor3 = Color3.fromRGB(255, 200, 0)
+StatusLabel.Text = "STATUS: IDLE | MACROS: 0"
+StatusLabel.Parent = Scroll
+Instance.new("UICorner", StatusLabel).CornerRadius = UDim.new(0, 4)
+
+local function UpdateStatus()
+    local list = Engine.GetList()
+    local state = Engine.Recording and "🔴 REC" or Engine.Playing and "▶️ PLAY" or "IDLE"
+    StatusLabel.Text = "STATUS: " .. state .. " | MACROS: " .. #list
+end
+
+AddSection("─── IN-GAME OPTIONS ───")
+AddToggle("Auto Vote Difficulty", "AutoVote")
+AddToggle("Auto Replay Loop", "AutoReplay")
+AddToggle("Auto Speed Boost", "AutoSpeed")
+AddToggle("Auto Skip Waves", "AutoSkip")
+
+AddTextBox("Vote Difficulty (Hard/Easy)", function(text)
+    Engine.Config.VoteDifficulty = text
+end)
+
+AddTextBox("Speed Value (1-10)", function(text)
+    Engine.Config.SpeedValue = tonumber(text) or 1
+end)
+
+AddSection("─── MACRO CONTROL ───")
+AddButton("🔴 START RECORDING", function() Engine.StartRecord(); UpdateStatus() end)
+AddButton("⏹ STOP RECORDING", function() Engine.StopRecord(); UpdateStatus() end)
+AddButton("▶️ PLAY SELECTED MACRO", function() Engine.Replay() end)
+AddButton("⏹ STOP REPLAY", function() Engine.StopReplay() end)
+
+AddSection("─── SAVE / LOAD ───")
+local NameBox = AddTextBox("Enter Macro Name...")
+AddButton("💾 SAVE CURRENT MACRO", function()
+    if NameBox.Text ~= "" then Engine.Save(NameBox.Text); UpdateStatus() end
+end)
+AddButton("📂 LOAD SELECTED MACRO", function()
+    if NameBox.Text ~= "" then Engine.Load(NameBox.Text) end
+end)
+AddButton("🔄 REFRESH MACRO LIST", function() UpdateStatus() end)
+
+AddSection("─── DELETE ──")
+AddButton("🗑 DELETE SELECTED", function()
+    if NameBox.Text ~= "" then Engine.Delete(NameBox.Text); UpdateStatus() end
+end)
+
+AddSection("─── IMPORT / EXPORT ───")
+AddButton("📤 EXPORT TO CLIPBOARD", function()
+    if NameBox.Text ~= "" then Engine.Export(NameBox.Text) end
+end)
+local JsonBox = AddTextBox("Paste JSON Here...")
+AddButton(" IMPORT MACRO", function()
+    if NameBox.Text ~= "" and JsonBox.Text ~= "" then
+        Engine.Import(NameBox.Text, JsonBox.Text); UpdateStatus()
+    end
+end)
+
+-- INIT
+RunAutoFeatures()
+UpdateStatus()
+Notify("✅ BTD MACRO SYSTEM v3.0 LOADED")
+Notify("🔗 Using your remotes list")
